@@ -1,0 +1,5 @@
+opencv-python
+ultralytics
+streamlit>=1.68
+pandas
+matplotlib
