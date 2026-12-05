@@ -1,0 +1,9 @@
+events/
+captured_frames/
+*.db
+*.pt
+__pycache__/
+old/
+dist/
+build/
+*.spec
