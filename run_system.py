@@ -1,6 +1,8 @@
 """AIPDD software pipeline: camera -> YOLO -> decision -> alarm -> events/SQLite.
 
-Usage:  python run_system.py http://192.168.1.17:8080/video
+Usage:  python run_system.py http://192.168.1.17:8080/video              (simulated sensor)
+        python run_system.py http://192.168.1.17:8080/video --port COM3   (real Arduino)
+        python run_system.py http://192.168.1.17:8080/video --port auto   (find the Arduino)
 Keys in the video window:  m = toggle simulated PIR motion,  q = quit
 Options: --conf 0.5  --confirm 3/5  --end-gap 3  --out events  --db aipdd.db
 """
@@ -15,7 +17,8 @@ import decision as dec
 from camera import CameraStream
 from db import Database
 from detector import PersonDetector
-from hardware import SimulatedAlarm, SimulatedPIR
+from hardware import HardwareSetupError, create_hardware
+from live import LiveWriter
 from tracker import EventTracker
 
 STALE_AFTER_S = 3.0
@@ -53,7 +56,7 @@ def draw(view, state, pir, alarm_on, health_note=""):
     color = COLORS[state]
     cv2.putText(view, f"{state}: {dec.DESCRIPTIONS[state]} {health_note}", (10, 28),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
-    cv2.putText(view, f"PIR(sim): {'MOTION' if pir else 'none'}   "
+    cv2.putText(view, f"SENSOR: {'DETECTED' if pir else 'none'}   "
                       f"ALARM: {'ON' if alarm_on else 'off'}", (10, 55),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
 
@@ -67,6 +70,10 @@ def main():
     ap.add_argument("--end-gap", type=float, default=3.0)
     ap.add_argument("--out", default="events")
     ap.add_argument("--db", default="aipdd.db")
+    ap.add_argument("--port", default=None,
+                    help="Arduino serial port (COM3, auto). Omit for the simulated sensor")
+    ap.add_argument("--sensor-hold", type=float, default=1.0,
+                    help="seconds the sensor reading is held after the last detection")
     args = ap.parse_args()
 
     k, n = (int(x) for x in args.confirm.split("/"))
@@ -74,11 +81,24 @@ def main():
     db = Database(args.db)
     stats = MinuteStats(db)
     tracker = EventTracker(args.out, args.end_gap)
-    pir, alarm = SimulatedPIR(), SimulatedAlarm()
+    try:
+        pir, alarm, link = create_hardware(args.port, args.sensor_hold)
+    except HardwareSetupError as e:
+        print(f"[HARDWARE] {e}")
+        db.close()
+        return
+    live = LiveWriter()
 
     print("Loading YOLO model...")
     detector = PersonDetector(args.model, conf=args.conf)
     cam = CameraStream(args.url).start()
+    if link is not None:
+        if link.wait_healthy(6):
+            print(f"[HARDWARE] Arduino connected on {link.port}")
+        else:
+            print(f"[HARDWARE] No data from the Arduino on {link.port} yet "
+                  f"({link.last_error or 'no heartbeat'}). Still trying; "
+                  "the system shows ARDUINO_DISCONNECTED until it answers.")
 
     last_id, last_result, last_health = 0, None, None
     state = dec.NORMAL
@@ -98,12 +118,22 @@ def main():
                 print(f"[HEALTH] {h}")
             last_health = h
 
+    def snapshot(health):
+        """Current status, published for the dashboard."""
+        r = last_result if (last_result is not None and last_result.ok) else None
+        return {"state": state, "description": dec.DESCRIPTIONS[state],
+                "pir": pir.read(), "sensor_label": pir.label,
+                "alarm": alarm.active, "health": health,
+                "person_count": r.person_count if r else 0,
+                "max_confidence": round(r.max_confidence, 3) if r else 0.0,
+                "inference_ms": round(r.inference_ms, 1) if r else 0.0}
+
     while True:
         frame, fid, age, connected = cam.read()
         key = cv2.waitKey(1) & 0xFF
         if key == ord("q"):
             break
-        if key == ord("m"):
+        if key == ord("m") and hasattr(pir, "toggle"):
             pir.toggle()
 
         health = "OK"
@@ -111,6 +141,8 @@ def main():
             health = "CAMERA_DISCONNECTED"
         elif age > STALE_AFTER_S:
             health = "STALE_FEED"
+        if health == "OK" and link is not None and not link.healthy:
+            health = "ARDUINO_DISCONNECTED"
 
         if health == "OK" and fid != last_id:
             last_id = fid
@@ -133,14 +165,16 @@ def main():
         if health != "OK":
             state = dec.SYSTEM_FAULT
             window.clear()
-            alarm.set(False)
+            alarm.fault()
             finish(tracker.flush())
 
         if frame is None:
+            live.write(None, snapshot(health))
             time.sleep(0.1)
             continue
         ok_result = last_result is not None and last_result.ok and health == "OK"
         view = detector.annotate(frame, last_result) if ok_result else frame
+        live.write(view, snapshot(health))
         draw(view, state, pir.read(), alarm.active,
              "" if health == "OK" else f"[{health}]")
         cv2.imshow(WINDOW, view)
@@ -148,6 +182,8 @@ def main():
     finish(tracker.flush())
     stats.flush()
     cam.stop()
+    if link is not None:
+        link.close()
     db.close()
     cv2.destroyAllWindows()
 

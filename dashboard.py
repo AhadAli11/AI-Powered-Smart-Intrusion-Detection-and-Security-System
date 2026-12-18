@@ -59,8 +59,8 @@ def status_panel(live_dir):
         return
     STATE_STYLE.get(status["state"], st.info)(f"**{status['state']}**: {status['description']}")
     c1, c2 = st.columns(2)
-    c1.metric("PIR (simulated)", "MOTION" if status["pir"] else "none")
-    c2.metric("Buzzer / red LED", "ON" if status["alarm"] else "off")
+    c1.metric(status.get("sensor_label", "Sensor"), "DETECTED" if status["pir"] else "none")
+    c2.metric("Alarm (red LED)", "ON" if status["alarm"] else "off")
     c3, c4 = st.columns(2)
     c3.metric("Persons in frame", status["person_count"])
     c4.metric("Top confidence", f"{status['max_confidence']:.2f}")

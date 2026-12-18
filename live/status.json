@@ -1,0 +1,1 @@
+{"state": "NORMAL", "description": "Normal monitoring", "pir": false, "sensor_label": "IR object sensor", "alarm": false, "health": "OK", "person_count": 0, "max_confidence": 0.0, "inference_ms": 83.5, "ts": 1797576935.750204}
